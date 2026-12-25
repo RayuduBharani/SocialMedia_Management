@@ -1,0 +1,450 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../lib/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum SocialPlatform {
+  INSTAGRAM
+  YOUTUBE
+  TIKTOK
+  X
+  FACEBOOK
+  LINKEDIN
+  OTHER
+}
+
+enum DeviceType {
+  IOS
+  ANDROID
+  DESKTOP
+  OTHER
+}
+
+enum DiscountType {
+  PERCENTAGE
+  FIXED
+}
+
+model Influencer {
+  id           String         @id @default(cuid())
+  name         String
+  handle       String?
+  email        String?
+  platform     SocialPlatform @default(INSTAGRAM)
+  followers    Int?
+  notes        String?
+  /// Code users enter at signup in the referral portal, e.g. "BHARANI". Stored uppercase.
+  referralCode String         @unique
+  /// Campaign period agreed with the influencer (inclusive dates).
+  periodStart  DateTime?      @db.Date
+  periodEnd    DateTime?      @db.Date
+  /// Own store links. Empty uses the default: Play Store with UTM tags, App Store Connect campaign (ct = name).
+  playStoreUrl String?
+  appStoreUrl  String?
+  isActive     Boolean        @default(true)
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  link         Link?
+  signupCounts SignupCount[]
+  coupons      Coupon[]
+  reels        Reel[]
+
+  @@index([createdAt])
+}
+
+/// The influencer's tracking link: /r/{code} -> DOWNLOAD_URL
+model Link {
+  id           String   @id @default(cuid())
+  code         String   @unique
+  influencerId String   @unique
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+
+  influencer Influencer @relation(fields: [influencerId], references: [id], onDelete: Cascade)
+  clicks     Click[]
+}
+
+/// Link names used before (influencer deleted or link renamed). They are never given to anyone else.
+model RetiredCode {
+  code           String   @id
+  /// Who used it. Kept after deletion so the original influencer can take it back if renamed.
+  influencerId   String?
+  influencerName String
+  retiredAt      DateTime @default(now())
+}
+
+/// Referral signups for one influencer on one day, copied from the referral portal.
+model SignupCount {
+  id           String   @id @default(cuid())
+  influencerId String
+  /// The day the signups happened.
+  date         DateTime @db.Date
+  count        Int
+  note         String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  influencer Influencer @relation(fields: [influencerId], references: [id], onDelete: Cascade)
+
+  @@unique([influencerId, date])
+  @@index([date])
+}
+
+model Click {
+  id        String     @id @default(cuid())
+  linkId    String
+  createdAt DateTime   @default(now())
+  device    DeviceType
+  os        String?
+  browser   String?
+  country   String?
+  referrer  String?
+  /// Salted hash of IP + user agent, used for unique-visitor counts.
+  visitorId String
+  isBot     Boolean    @default(false)
+
+  link Link @relation(fields: [linkId], references: [id], onDelete: Cascade)
+
+  @@index([linkId, createdAt])
+  @@index([createdAt])
+}
+
+model Coupon {
+  id              String       @id @default(cuid())
+  code            String       @unique
+  description     String?
+  discountType    DiscountType @default(PERCENTAGE)
+  discountValue   Decimal      @db.Decimal(10, 2)
+  /// Optional minimum order amount for the coupon to apply.
+  minOrderAmount  Decimal?     @db.Decimal(10, 2)
+  /// Total redemptions allowed across all users (null = unlimited).
+  maxRedemptions  Int?
+  /// Redemptions allowed per user (null = unlimited).
+  perUserLimit    Int?
+  redemptionCount Int          @default(0)
+  startsAt        DateTime?
+  expiresAt       DateTime?
+  isActive        Boolean      @default(true)
+  influencerId    String?
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  influencer  Influencer?        @relation(fields: [influencerId], references: [id], onDelete: SetNull)
+  redemptions CouponRedemption[]
+
+  @@index([influencerId])
+}
+
+model CouponRedemption {
+  id              String   @id @default(cuid())
+  couponId        String
+  /// The user's id in your app.
+  userId          String
+  orderId         String?
+  orderAmount     Decimal? @db.Decimal(10, 2)
+  discountApplied Decimal  @db.Decimal(10, 2)
+  createdAt       DateTime @default(now())
+
+  coupon Coupon @relation(fields: [couponId], references: [id], onDelete: Cascade)
+
+  @@unique([couponId, orderId])
+  @@index([couponId, userId])
+}
+
+/// Links for partner posts (e.g. Tamada Media on LinkedIn): /go/{slug} -> destinationUrl.
+/// Kept apart from influencers: their clicks never show up in the influencer dashboard.
+model PartnerLink {
+  id             String   @id @default(cuid())
+  slug           String   @unique
+  name           String
+  /// Where the post is shared, e.g. "LinkedIn".
+  channel        String
+  /// Only used if both store links below are empty.
+  destinationUrl String
+  /// Play Store link (with UTM tags) for Android, Windows and other visitors.
+  androidUrl     String?
+  /// App Store link (with UTM tags) for iPhone, iPad and Mac visitors.
+  iosUrl         String?
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+
+  clicks PartnerClick[]
+}
+
+model PartnerClick {
+  id        String     @id @default(cuid())
+  linkId    String
+  createdAt DateTime   @default(now())
+  device    DeviceType
+  os        String?
+  browser   String?
+  country   String?
+  referrer  String?
+  /// Salted hash of IP + user agent, used for unique-visitor counts.
+  visitorId String
+  isBot     Boolean    @default(false)
+
+  link PartnerLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
+
+  @@index([linkId, createdAt])
+}
+
+enum AppStore {
+  GOOGLE_PLAY
+  APP_STORE
+}
+
+/// How a store report splits each day. Totals only ever add up rows of one split.
+enum StoreStatSplit {
+  /// One row per day.
+  TOTAL
+  /// Per traffic source / UTM source / UTM campaign.
+  SOURCE
+  /// Per country.
+  COUNTRY
+}
+
+/// Daily download numbers copied from Play Console and App Store Connect reports.
+model StoreStat {
+  id            String         @id @default(cuid())
+  store         AppStore
+  /// Which report the row came from, e.g. "play_installs", "apple_sales".
+  report        String
+  split         StoreStatSplit
+  date          DateTime       @db.Date
+  /// Traffic source, e.g. "Google Play search" or Apple's "App Store search".
+  channel       String         @default("")
+  utmSource     String         @default("")
+  utmCampaign   String         @default("")
+  country       String         @default("")
+  /// First-time downloads.
+  downloads     Int            @default(0)
+  reinstalls    Int            @default(0)
+  uninstalls    Int            @default(0)
+  /// Play: store listing visitors. Apple: unique devices.
+  uniqueUsers   Int            @default(0)
+  /// Play only: devices with the app installed that day.
+  activeDevices Int?
+
+  @@unique([store, report, split, date, channel, utmSource, utmCampaign, country])
+  @@index([store, report, split, date])
+}
+
+/// When each store report was last copied, so a sync only fetches what changed.
+model StoreSync {
+  /// e.g. "GOOGLE_PLAY:run", "GOOGLE_PLAY:file:stats/...csv", "APP_STORE:sales:2026-10-20".
+  key      String   @id
+  /// The report's version when copied (file update time), if it has one.
+  version  String?
+  /// Last error, shown on the page until a sync succeeds.
+  error    String?
+  syncedAt DateTime @default(now()) @updatedAt
+}
+
+/// The app's chart position in a store on a day, saved by the daily chart fetch (lib/stores/charts.ts).
+model StoreRanking {
+  id        String   @id @default(cuid())
+  store     AppStore
+  date      DateTime @db.Date
+  /// The chart, e.g. "Top free · News".
+  category  String
+  /// e.g. "India"; empty when not given.
+  country   String   @default("")
+  /// 1 = first place.
+  rank      Int
+  createdAt DateTime @default(now())
+
+  @@unique([store, date, category, country])
+  @@index([store, date])
+}
+
+/// One app in a store's top chart, saved by the daily chart fetch (one list per store per day).
+model StoreChartEntry {
+  id        String   @id @default(cuid())
+  store     AppStore
+  date      DateTime @db.Date
+  /// 1 = first place.
+  rank      Int
+  appName   String
+  /// The publisher, when the file has it.
+  developer String   @default("")
+  createdAt DateTime @default(now())
+
+  @@unique([store, date, rank])
+  @@index([store, date])
+}
+
+/// Our own social account signed in through the platform's login (OAuth), e.g. the YouTube channel.
+/// One per platform; the page reads its numbers live from the platform's API.
+model SocialConnection {
+  platform     SocialPlatform @id
+  /// The platform's id for the account, e.g. the YouTube channel id.
+  accountId    String
+  name         String
+  thumbnailUrl String?
+  /// Long-lived refresh token, encrypted with AUTH_SECRET.
+  refreshToken String
+  /// Last error talking to the platform, e.g. access removed. Cleared on the next success.
+  error        String?
+  connectedAt  DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+}
+
+/// What we last read from Instagram or Facebook, so Meta is asked at most once a day per piece
+/// (Meta blocks the app for a while when it's called too often). See lib/social/snapshots.ts.
+model SocialSnapshot {
+  platform  SocialPlatform
+  /// "account" (profile, posts, comments) or "insights:<from>:<to>" for one date range.
+  key       String
+  /// The numbers as the page shows them; null until the first successful read.
+  data      Json?
+  /// When `data` was read.
+  fetchedAt DateTime?
+  /// The last failed read, so a blocked API isn't asked again on every page load.
+  error     String?
+  failedAt  DateTime?
+  updatedAt DateTime       @updatedAt
+
+  @@id([platform, key])
+}
+
+/// A "Fetch now" press on the Instagram or Facebook page; a few are allowed per platform per day.
+model SocialFetch {
+  id        String         @id @default(cuid())
+  platform  SocialPlatform
+  createdAt DateTime       @default(now())
+
+  @@index([platform, createdAt])
+}
+
+/// Total referral code usage (all codes, all time) as of one day, from an uploaded referral-codes CSV.
+/// Only the total is kept, not the file.
+model ReferralDownload {
+  date      DateTime @id @db.Date
+  count     Int
+  /// First-time downloads (both stores) up to `date`. Null until both stores have published every
+  /// day up to `date`; saved then and kept fixed so late store data doesn't change it.
+  downloads Int?
+  note      String?
+  updatedAt DateTime @updatedAt
+}
+
+/// An Instagram Reel posted by an influencer. Numbers are copied from Instaflow only when "Fetch" is clicked.
+model Reel {
+  id              String    @id @default(cuid())
+  influencerId    String
+  /// Instagram's id in the link, e.g. "DQx1AbCdEfG" in /reel/DQx1AbCdEfG/.
+  shortcode       String
+  /// Canonical https://www.instagram.com/reel/{shortcode}/
+  url             String
+  /// Latest fetched values. Null means never fetched or not public (never 0 for unknown).
+  username        String?
+  caption         String?
+  thumbnailUrl    String?
+  publishedAt     DateTime?
+  durationSeconds Float?
+  views           Int?
+  likes           Int?
+  comments        Int?
+  /// ((likes + comments) / views) * 100, as reported by Instaflow.
+  engagementRate  Float?
+  /// When Instaflow retrieved the latest numbers.
+  fetchedAt       DateTime?
+  /// Last fetch error, shown until a fetch succeeds.
+  fetchError      String?
+  /// Fetches used on fetchDay (India time). Limited per day to save the free Apify credit.
+  fetchCount      Int       @default(0)
+  fetchDay        DateTime? @db.Date
+  createdAt       DateTime  @default(now())
+
+  influencer Influencer     @relation(fields: [influencerId], references: [id], onDelete: Cascade)
+  snapshots  ReelSnapshot[]
+
+  @@unique([influencerId, shortcode])
+  @@index([influencerId, createdAt])
+}
+
+/// One successful fetch of a Reel's numbers, so growth can be followed over time.
+model ReelSnapshot {
+  id        String   @id @default(cuid())
+  reelId    String
+  views     Int?
+  likes     Int?
+  comments  Int?
+  fetchedAt DateTime
+
+  reel Reel @relation(fields: [reelId], references: [id], onDelete: Cascade)
+
+  @@index([reelId, fetchedAt])
+}
+
+enum AiReportKind {
+  /// Which of our posts went viral, by category.
+  CONTENT
+  /// Topics growing on each platform, from web search.
+  TRENDS
+}
+
+/// One run of an AI agent on the AI trends page: every Monday by the cron, or from the button.
+model AiReport {
+  id        String       @id @default(cuid())
+  kind      AiReportKind
+  /// "weekly" (cron) or "manual" (button).
+  trigger   String
+  /// The whole report, as the page shows it.
+  data      Json
+  createdAt DateTime     @default(now())
+
+  @@index([kind, createdAt])
+}
+
+/// What a dashboard login can open. See lib/roles.ts for the sections each role gets.
+enum UserRole {
+  /// Everything, including managing other developers.
+  DEVELOPER
+  /// Every section, and creating or managing every login.
+  ADMIN
+  /// Dashboard, Influencers and Social.
+  CREATOR
+}
+
+/// A dashboard login. The developer login set in the environment (DEVELOPER_EMAIL) is not stored here.
+model User {
+  id             String    @id @default(cuid())
+  name           String
+  /// Stored lowercase.
+  email          String    @unique
+  /// scrypt hash, see lib/password.ts.
+  passwordHash   String
+  role           UserRole  @default(CREATOR)
+  /// Paused users can't sign in, and their open sessions stop working.
+  isActive       Boolean   @default(true)
+  /// Part of every session token; bumped on password reset so other open sessions end.
+  sessionVersion Int       @default(0)
+  lastLoginAt    DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+}
+
+/// One account in the DailyMattr app, copied from the DailyMattr admin API (lib/app-users/sync.ts).
+/// Names and phone numbers aren't kept.
+model AppUser {
+  /// The CMS user id.
+  id            String      @id
+  /// When the account was created (UTC). The page groups by India day.
+  joinedAt      DateTime
+  /// IOS or ANDROID, from the CMS device id; null when the user has none. A sync without one
+  /// never clears a platform already saved.
+  platform      DeviceType?
+  phoneVerified Boolean
+  /// The referral code entered at signup, uppercase; null if none.
+  referralCode  String?
+  updatedAt     DateTime    @updatedAt
+
+  @@index([joinedAt])
+}
